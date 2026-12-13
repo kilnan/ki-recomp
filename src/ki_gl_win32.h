@@ -59,6 +59,7 @@
     X(Uniform1f, UNIFORM1F) \
     X(Uniform1fv, UNIFORM1FV) \
     X(Uniform1i, UNIFORM1I) \
+    X(Uniform2f, UNIFORM2F) \
     X(Uniform3fv, UNIFORM3FV) \
     X(Uniform4f, UNIFORM4F) \
     X(Uniform4fv, UNIFORM4FV) \
