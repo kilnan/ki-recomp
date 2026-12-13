@@ -120,6 +120,8 @@ cmake --build build && ctest --test-dir build
   `KI_CMAKE_ARGS=-DKI_PYTHON=$PWD/.venv/bin/python.exe`.
 - Settings, high scores and the remembered data folder are kept in
   `%APPDATA%\kilnan\KIRecompiled\`.
+- The Windows build targets x86-64-v2 (SSE4.2: Intel from 2008, AMD from
+  2011), so the HD floors' `std::floor` is one instruction instead of a call.
 
 Tested on Windows 11 x64 with MSYS2 UCRT64, GCC 16.2, CMake 4.5 and SDL2
 2.32 (sdl2-compat) on a 4K display at 200% scaling:
