@@ -5,8 +5,8 @@
 #
 # - On macOS or Linux it cross-compiles with mingw-w64 (macOS: brew install
 #   mingw-w64) through tools/windows/mingw-w64-x86_64.cmake.
-# - In an MSYS2 MINGW64/UCRT64 shell on Windows (as in
-#   .github/workflows/windows.yml) it builds natively with the same compiler.
+# - In an MSYS2 MINGW64/UCRT64 shell on Windows it builds natively with the
+#   same compiler.
 # - SDL2's official mingw development package is downloaded into
 #   build-win/deps/ (ignored by Git) and its SDL2.dll is the one shipped.
 # - The game is recompiled from the build machine's game files as usual
