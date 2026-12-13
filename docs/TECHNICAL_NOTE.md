@@ -609,6 +609,18 @@ decide on which side of a frame edge the wait ends. This is **[H]**.
   - The 785 `-Wmisleading-indentation` warnings from GCC in generated code are fixed.
 - **Windows:** MinGW-w64 x86-64 cross-compiles everything except `ki_play`
   (no SDL in that environment). The executables were not run.
+  - Later (13/12), native build on Windows 11 x64 (MSYS2 UCRT64, GCC 16.2,
+    SDL2 through sdl2-compat). Results:
+    - `ki_run --boot rom`, 1200 frames: the WAV and all 20 framebuffers equal
+      macOS, byte for byte. The save/load-state run (5000/5100) also matches.
+    - `ki_play` runs with sound and keyboard, from the build and from the
+      release zip.
+  - Three platform fixes:
+    - `glUniform2f` was missing from the WGL loader (`ki_gl_win32.h`).
+    - The SDL DLLs are now copied next to `build/ki_play.exe`.
+    - The window size follows the display DPI (the process is per-monitor DPI
+      aware, so sizes are pixels, not points).
+  - Not tested: HD pack, 3D renderer through WGL, gamepads.
 - **Negative control:** rerun after these changes, same result as §7 (10/10
   caught, one known gap, two equivalent mutants).
 

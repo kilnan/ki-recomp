@@ -95,6 +95,47 @@ docker run --rm -v "$PWD":/src:ro ki-linux sh -c \
 The Linux build gives the same audio and framebuffers as the macOS one, bit
 for bit (1200 frames of attract mode compared).
 
+### Windows (x64)
+
+Native build in an [MSYS2](https://www.msys2.org/) **UCRT64** shell (the
+MINGW64 environment should work the same way; not tested):
+
+```sh
+pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,python,SDL2} zip unzip
+python -m venv .venv && .venv/bin/python -m pip install rabbitizer==1.16.2
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKI_PYTHON=$PWD/.venv/bin/python.exe
+cmake --build build && ctest --test-dir build
+```
+
+- `build/ki_play.exe` then also starts outside MSYS2: the build copies
+  `SDL2.dll` next to it, plus `SDL3.dll` and `libiconv-2.dll`, because MSYS2's
+  SDL2 is sdl2-compat.
+- There is no `chdman` in this setup. `ki_play --data` reads `kinst.chd`
+  directly; `ki_run` needs the raw image `data/kinst.img`, which you can make
+  with `chdman extracthd` on another machine.
+- `tools/package_windows.sh VERSION`, run in the same shell, builds
+  `dist/KIRecompiled-Windows-x64.zip`: `ki_play.exe`, the official
+  `SDL2.dll` (downloaded and checked by SHA256), README and licenses, and no
+  game data. Pass the venv with
+  `KI_CMAKE_ARGS=-DKI_PYTHON=$PWD/.venv/bin/python.exe`.
+- Settings, high scores and the remembered data folder are kept in
+  `%APPDATA%\kilnan\KIRecompiled\`.
+
+Tested on Windows 11 x64 with MSYS2 UCRT64, GCC 16.2, CMake 4.5 and SDL2
+2.32 (sdl2-compat) on a 4K display at 200% scaling:
+
+- **Headless:** `ki_run --boot rom` gives the same framebuffers and WAV as
+  macOS, bit for bit. Compared: 1200 frames, a framebuffer every 60 frames,
+  plus the save/load-state run at frames 5000/5100.
+- **Player:** `ki_play` (built, and from the release zip in a clean folder)
+  starts, plays sound and reacts to the keyboard (coin, start, character
+  select). R (reset, which restarts the process) works, also with spaces in
+  the paths. The window is sized by the display's DPI.
+- **Not tested:** gamepads (none connected), HD pack, `--model3d` and
+  `--scenery` (OpenGL through WGL), the MAME-based tools and the capture tests
+  (`traces/` was not available, so `ctest` runs only `runtime_selftest`), and
+  MSVC.
+
 ## Game data (not included, never committed)
 
 Put the MAME `kinst` set (BIOS v1.5d) in `data/roms/kinst/`:
