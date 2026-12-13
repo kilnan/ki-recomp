@@ -853,6 +853,12 @@ there too; with 256 bytes there are 476 keys.
 - **Keys.** The key is the FNV hash of the layer's first row.
 - **Invalidation.** The areas HD sprites were drawn on are invalidated at the next draw into that framebuffer, so a pixel redrawn with its old value cannot keep a stale HD image.
 
+**HD rendering speed** (13/12, Windows, Ryzen 7 2700X; `src/ki_pool.cpp`).
+- **On the CPU.** The HD picture is drawn on the CPU; the GPU only shows it (and draws the 3D fighters).
+- **Threads.** The three loops that cost most run their rows on several threads: the upscale of changed pixels (`sync`), HD sprites (`draw`) and the 4x floor sub-rows (`on_span_after`). Each row writes only its own pixels, so the pictures do not depend on the number of threads. The default is half the logical CPUs, at most 8; `KI_HD_THREADS=n` overrides it (1: one thread).
+- **Measured.** `ki_run`, play4000, full pack, 4000 frames. Slowest fight frames before → after: stage 6 19.0 → 11.0 ms, stage 8 16.0 → 9.0 ms, stage 1 14.9 → 11.1 ms, stage 3 12.9 → 10.4 ms. Whole runs: 46.5 → 28.0 s on stage 6. The 32 dumped HD frames of stages 1, 3, 6 and 8 are identical to those of the single-threaded build, and so are those of stage 6 with `KI_HD_THREADS=1`. With one thread the run is 2–3% slower than before.
+- **Earlier, same pictures.** The floor spans cache their texels with running sums. The upscale weights the three channels in 16-bit lanes of one integer. Opaque HD sprite pixels skip the divisions.
+
 **16:9** (`ki_play --aspect 16:9`, V).
 - **Layout.** The game still draws 320×240; the view is 427×240 with the picture in the middle.
 - **Generic sides.** They continue the picture's two outer columns, averaged to 40×30 and stretched with linear filtering, then fade to dark.

@@ -14,6 +14,7 @@
 #include <miniz.h>
 
 #include "ki/hooks.h"
+#include "ki_pool.h"
 #include "ki_sprites.h"
 
 namespace ki {
@@ -551,32 +552,50 @@ void HdRenderer::sync(const Context& c, uint32_t bank) {
     // A changed pixel's own block, and the blocks of its neighbours, which
     // interpolate towards it (left stale they draw thin outlines where
     // something moved); not neighbours an HD image owns.
-    // Called for every floor polygon (some 110 a frame on the sky stage): todo stays all zero between calls,
-    // and only the rows around the changed ones are scanned and cleared.
-    std::vector<uint8_t>& todo = scratch_;
-    if (todo.size() != 320 * 240) todo.assign(320 * 240, 0);
-    int y_first = 240, y_last = -1;
-    for (int y = 0; y < 240; ++y) {
-        if (!std::memcmp(lo + y * 320, &b.shadow[y * 320], 640)) continue;  // most rows are unchanged
-        for (int x = 0; x < 320; ++x) {
-            uint16_t v = lo[y * 320 + x];
-            uint16_t& s = b.shadow[y * 320 + x];
-            if (v == s) continue;
-            s = v;
-            y_first = std::min(y_first, y), y_last = y;
-            for (int dy = -1; dy <= 1; ++dy)
-                for (int dx = -1; dx <= 1; ++dx) {
-                    int nx = x + dx, ny = y + dy;
-                    if (nx < 0 || ny < 0 || nx >= 320 || ny >= 240) continue;
-                    if ((dx || dy) && b.owned[ny * 320 + nx]) continue;
-                    todo[ny * 320 + nx] = 1;
-                }
+    // In two passes over rows, each on several threads: which pixels changed (`changed`, valid only in the
+    // rows row_changed marks), then the pixels to upscale again. A row reads its neighbours' `changed` but
+    // writes only its own pixels, so the result does not depend on the threads.
+    // Called for every floor polygon (some 110 a frame on the sky stage).
+    std::vector<uint8_t>& changed = scratch_;
+    if (changed.size() != 320 * 240) changed.assign(320 * 240, 0);
+    uint8_t row_changed[240];
+    parallel_for(240, 30, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            row_changed[y] = 0;
+            if (!std::memcmp(lo + y * 320, &b.shadow[y * 320], 640)) continue;  // most rows are unchanged
+            row_changed[y] = 1;
+            for (int x = 0; x < 320; ++x) {
+                const uint16_t v = lo[y * 320 + x];
+                uint16_t& s = b.shadow[y * 320 + x];
+                changed[y * 320 + x] = v != s;
+                s = v;
+            }
         }
-    }
+    });
+    int y_first = 240, y_last = -1;
+    for (int y = 0; y < 240; ++y)
+        if (row_changed[y]) y_first = std::min(y_first, y), y_last = y;
     if (y_last < 0) return;
-    for (int y = std::max(y_first - 1, 0); y <= std::min(y_last + 1, 239); ++y)
-        for (int x = 0; x < 320; ++x)
-            if (todo[y * 320 + x]) upscale_pixel(b, lo, x, y), todo[y * 320 + x] = 0;
+    const int r0 = std::max(y_first - 1, 0), r1 = std::min(y_last + 1, 239);
+    parallel_for(r1 - r0 + 1, 8, [&](int i0, int i1) {
+        for (int y = r0 + i0; y < r0 + i1; ++y) {
+            const bool up = y > 0 && row_changed[y - 1], mid = row_changed[y], down = y < 239 && row_changed[y + 1];
+            if (!up && !mid && !down) continue;
+            // Per column: a change in this row or the next or previous (near[x + 1], with a zero either side).
+            uint8_t near[322];
+            near[0] = near[321] = 0;
+            const uint8_t* c_up = &changed[(y - up) * 320];
+            const uint8_t* c_mid = &changed[y * 320];
+            const uint8_t* c_down = &changed[(y + down) * 320];
+            for (int x = 0; x < 320; ++x)
+                near[x + 1] = static_cast<uint8_t>((up & c_up[x]) | (mid & c_mid[x]) | (down & c_down[x]));
+            for (int x = 0; x < 320; ++x) {
+                const int p = y * 320 + x;
+                if ((mid && c_mid[x]) || (!b.owned[p] && (near[x] | near[x + 1] | near[x + 2])))
+                    upscale_pixel(b, lo, x, y);
+            }
+        }
+    });
 }
 
 void HdRenderer::invalidate(const Context& c, uint32_t bank) {
@@ -590,35 +609,22 @@ void HdRenderer::invalidate(const Context& c, uint32_t bank) {
     b.hd_rects.clear();
 }
 
-void HdRenderer::draw(Bank& b, const Image& im, int x0, int y0, int x1, int y1, bool mirror) {
-    b.hd_rects.push_back({std::clamp(x0, 0, 319), std::clamp(y0, 0, 239), std::clamp(x1, 0, 319), std::clamp(y1, 0, 239)});
-    if (b.hd_rects.back().x0 > b.hd_rects.back().x1 || b.hd_rects.back().y0 > b.hd_rects.back().y1) b.hd_rects.pop_back();
-    // Maps the HD image onto original pixels x0..x1, y0..y1 (inclusive),
-    // bilinearly: the game often draws fighters enlarged (the camera zooms in).
-    int dx0 = x0 * kScale, dy0 = y0 * kScale, dw = (x1 - x0 + 1) * kScale, dh = (y1 - y0 + 1) * kScale;
-    const int iw = im.iw, ih = im.ih;
-    auto at = [&](int x, int y) { return im.argb[static_cast<size_t>(y) * iw + x]; };
-    // The source columns of each target column, once per sprite instead of once per pixel.
-    const int x_first = std::max(0, -dx0), x_last = std::min(dw - 1, kW - 1 - dx0);
-    if (x_first > x_last) return;
-    struct Col { int sx0, sx1, wx; };
-    static thread_local std::vector<Col> cols;
-    cols.resize(static_cast<size_t>(x_last - x_first + 1));
-    for (int x = x_first; x <= x_last; ++x) {
-        int fx = std::max(0, ((2 * x + 1) * iw * 128) / dw - 128);
-        int sx0 = std::min(iw - 1, fx >> 8), sx1 = std::min(iw - 1, sx0 + 1);
-        if (mirror) sx0 = iw - 1 - sx0, sx1 = iw - 1 - sx1;
-        cols[x - x_first] = {sx0, sx1, fx & 255};
-    }
-    for (int y = 0; y < dh; ++y) {
+namespace {
+struct DrawCol { int sx0, sx1, wx; };  // HdRenderer::draw(): a target column's source columns and weight
+// Rows y_from..y_to - 1 of HdRenderer::draw(). A plain function: its arguments are locals the stores into
+// `hd` cannot alias, so the compiler keeps them in registers.
+void draw_rows(const uint32_t* src, uint32_t* hd, const DrawCol* col_of, int iw, int ih, int dx0, int dy0, int dh,
+               int x_first, int x_last, int y_from, int y_to) {
+    constexpr int kW = HdRenderer::kW;
+    auto at = [src, iw](int x, int y) { return src[static_cast<size_t>(y) * iw + x]; };
+    for (int y = y_from; y < y_to; ++y) {
         int ty = dy0 + y;
-        if (ty < 0 || ty >= kH) continue;
         // Source position in 1/256 pixel.
         int fy = std::max(0, ((2 * y + 1) * ih * 128) / dh - 128);
         int sy0 = std::min(ih - 1, fy >> 8), sy1 = std::min(ih - 1, sy0 + 1), wy = fy & 255;
         for (int x = x_first; x <= x_last; ++x) {
             int tx = dx0 + x;
-            const Col& col = cols[x - x_first];
+            const DrawCol& col = col_of[x - x_first];
             const int sx0 = col.sx0, sx1 = col.sx1, wx = col.wx;
             uint32_t p00 = at(sx0, sy0), p01 = at(sx1, sy0), p10 = at(sx0, sy1), p11 = at(sx1, sy1);
             const int wt[4] = {(256 - wx) * (256 - wy), wx * (256 - wy), (256 - wx) * wy, wx * wy};
@@ -631,7 +637,7 @@ void HdRenderer::draw(Bank& b, const Image& im, int x0, int y0, int x1, int y1, 
                     out |= (((p00 >> sh) & 255) * wt[0] + ((p01 >> sh) & 255) * wt[1] + ((p10 >> sh) & 255) * wt[2] +
                             ((p11 >> sh) & 255) * wt[3]) >> 16 << sh;
                 }
-                b.hd[static_cast<size_t>(ty) * kW + tx] = out;
+                hd[static_cast<size_t>(ty) * kW + tx] = out;
                 continue;
             }
             // Premultiplied by alpha, so transparent neighbours do not darken the edge.
@@ -644,7 +650,7 @@ void HdRenderer::draw(Bank& b, const Image& im, int x0, int y0, int x1, int y1, 
             }
             unsigned a = acc[3] >> 16;
             if (!a) continue;
-            uint32_t& d = b.hd[static_cast<size_t>(ty) * kW + tx];
+            uint32_t& d = hd[static_cast<size_t>(ty) * kW + tx];
             uint32_t out = 0xff000000u;
             for (int ch = 0; ch < 3; ++ch) {
                 unsigned sc = static_cast<unsigned>(acc[ch] / acc[3]);  // un-premultiplied colour
@@ -654,6 +660,36 @@ void HdRenderer::draw(Bank& b, const Image& im, int x0, int y0, int x1, int y1, 
             d = out;
         }
     }
+}
+}  // namespace
+
+void HdRenderer::draw(Bank& b, const Image& im, int x0, int y0, int x1, int y1, bool mirror) {
+    b.hd_rects.push_back({std::clamp(x0, 0, 319), std::clamp(y0, 0, 239), std::clamp(x1, 0, 319), std::clamp(y1, 0, 239)});
+    if (b.hd_rects.back().x0 > b.hd_rects.back().x1 || b.hd_rects.back().y0 > b.hd_rects.back().y1) b.hd_rects.pop_back();
+    // Maps the HD image onto original pixels x0..x1, y0..y1 (inclusive),
+    // bilinearly: the game often draws fighters enlarged (the camera zooms in).
+    int dx0 = x0 * kScale, dy0 = y0 * kScale, dw = (x1 - x0 + 1) * kScale, dh = (y1 - y0 + 1) * kScale;
+    const int iw = im.iw, ih = im.ih;
+    // The source columns of each target column, once per sprite instead of once per pixel.
+    const int x_first = std::max(0, -dx0), x_last = std::min(dw - 1, kW - 1 - dx0);
+    if (x_first > x_last) return;
+    static std::vector<DrawCol> cols;
+    cols.resize(static_cast<size_t>(x_last - x_first + 1));
+    for (int x = x_first; x <= x_last; ++x) {
+        int fx = std::max(0, ((2 * x + 1) * iw * 128) / dw - 128);
+        int sx0 = std::min(iw - 1, fx >> 8), sx1 = std::min(iw - 1, sx0 + 1);
+        if (mirror) sx0 = iw - 1 - sx0, sx1 = iw - 1 - sx1;
+        cols[x - x_first] = {sx0, sx1, fx & 255};
+    }
+    const DrawCol* col_of = cols.data();
+    // Rows on several threads: each writes only its own row of the HD picture.
+    const int y_first = std::max(0, -dy0), y_last = std::min(dh - 1, kH - 1 - dy0);
+    if (y_first > y_last) return;
+    const uint32_t* const src = im.argb.data();
+    uint32_t* const hd = b.hd.data();
+    parallel_for(y_last - y_first + 1, std::max(4, 16384 / (x_last - x_first + 1)), [&](int i0, int i1) {
+        draw_rows(src, hd, col_of, iw, ih, dx0, dy0, dh, x_first, x_last, y_first + i0, y_first + i1);
+    });
 }
 
 void HdRenderer::on_before(Context& c) {
@@ -1298,6 +1334,10 @@ void HdRenderer::on_span_after(Context& c, unsigned addr) {
         return a + 1 < c.dram.size() ? static_cast<uint16_t>(c.dram[a] | c.dram[a + 1] << 8) : 0;
     };
     int bx0 = 320, bx1 = -1, by0 = 240, by1 = -1;
+    // The rows' bookkeeping here, then their 4x sub-rows on several threads (each writes only its own).
+    struct SpanRow { int32_t y, a0, a2, s3, L, R, gl, gr; };
+    static std::vector<SpanRow> rows;
+    rows.clear();
     for (int32_t y = a1; y <= a3; ++y, a0 += t0, a2 += t1, s3 += s1) {
         if (y < 0) continue;
         // The game's own row: pixels L..R (see 0x8801c740 / 0x8801c820), with the texture coordinate s3 on the
@@ -1311,50 +1351,69 @@ void HdRenderer::on_span_after(Context& c, unsigned addr) {
             r.floor_mask_[fbi][y * 320 + x] = 255;
         }
         bx0 = std::min(bx0, gl), bx1 = std::max(bx1, gr), by0 = std::min(by0, y), by1 = std::max(by1, y);
-        for (int k = 0; k < kScale; ++k) {
+        rows.push_back({y, a0, a2, s3, L, R, gl, gr});
+        ++r.span_rows_hd_;
+    }
+    parallel_for(static_cast<int>(rows.size()) * kScale, 8, [&](int i0, int i1) {
+        static thread_local std::vector<uint32_t> span_tex, span_sum;  // one sub-row's texels and their running sums
+        // Locals, not references into the caller: the stores into the picture cannot alias them.
+        const bool mir = mirror;
+        const int32_t T0 = t0, T1 = t1, S1 = s1, S2 = s2;
+        uint32_t* const hd = b.hd.data();
+        const uint8_t* const dram = c.dram.data();
+        const size_t dram_size = c.dram.size();
+        const uint32_t tex_base = gp;
+        auto tex_at = [dram, dram_size, tex_base](int32_t i) -> uint16_t {
+            uint32_t a = tex_base + 2u * static_cast<uint32_t>(i) - 0x88000000u;
+            return a + 1 < dram_size ? static_cast<uint16_t>(dram[a] | dram[a + 1] << 8) : 0;
+        };
+        for (int i = i0; i < i1; ++i) {
+            const int k = i % kScale;
+            const SpanRow& sr = rows[i / kScale];
+            const int32_t y = sr.y, a0 = sr.a0, a2 = sr.a2, s3 = sr.s3, L = sr.L, R = sr.R, gl = sr.gl, gr = sr.gr;
             double dy = (k + 0.5) / kScale - 0.5;  // from the row's centre
-            double e0 = (a0 + t0 * dy) / 65536.0, e2 = (a2 + t1 * dy) / 65536.0;
-            double left = mirror ? e2 : e0, right = (mirror ? e0 : e2) + 1.0;
-            double tex0 = s3 + s1 * dy;  // at the centre of pixel `first`
+            double e0 = (a0 + T0 * dy) / 65536.0, e2 = (a2 + T1 * dy) / 65536.0;
+            double left = mir ? e2 : e0, right = (mir ? e0 : e2) + 1.0;
+            double tex0 = s3 + S1 * dy;  // at the centre of pixel `first`
             // ... which the game takes as the edge rounded down, so the slant of the wood grain steps from row to
             // row: here the texture follows the edge itself (on average the same place), smooth across sub-rows.
-            double fa = (a0 + t0 * dy) / 65536.0 - 0.5;
+            double fa = (a0 + T0 * dy) / 65536.0 - 0.5;
             // The game's whole pixels: neighbouring polygons share their edge pixels, so a sub-pixel edge would
             // leave hairline gaps between them. Only the texture is evaluated at 4x.
             (void)left, (void)right;
             int h0 = gl * kScale, h1 = gr * kScale + kScale - 1;
-            uint32_t* row = &b.hd[static_cast<size_t>(y * kScale + k) * kW];
+            uint32_t* row = hd + static_cast<size_t>(y * kScale + k) * kW;
             // Texels this row can reach (the blend never reads past the texture's used part).
-            double tl = mirror ? tex0 + (fa - L) * s2 : tex0 + (L - fa) * s2, tr = mirror ? tex0 + (fa - R) * s2 : tex0 + (R - fa) * s2;
+            double tl = mir ? tex0 + (fa - L) * S2 : tex0 + (L - fa) * S2, tr = mir ? tex0 + (fa - R) * S2 : tex0 + (R - fa) * S2;
             int32_t imin = static_cast<int32_t>(std::floor(std::min(tl, tr) / 1048576.0)), imax = static_cast<int32_t>(std::floor(std::max(tl, tr) / 1048576.0));
             // Those texels as ARGB, read once, with running sums of each channel for the minified average
-            // (the same sums as adding them up texel by texel).
+            // (the same sums as adding them up tex_at by tex_at).
             const bool cache = static_cast<int64_t>(imax) - imin < 65536;
-            std::vector<uint32_t>& tex = r.span_tex_;
-            std::vector<uint32_t>& sum = r.span_sum_;
+            std::vector<uint32_t>& tex = span_tex;
+            std::vector<uint32_t>& sum = span_sum;
             if (cache) {
                 const int32_t n_tex = imax - imin + 1;
                 tex.resize(n_tex), sum.resize(3 * (n_tex + 1));
                 sum[0] = sum[1] = sum[2] = 0;
                 for (int32_t j = 0; j < n_tex; ++j) {
-                    const uint32_t q = argb_of(texel(imin + j));
+                    const uint32_t q = argb_of(tex_at(imin + j));
                     tex[j] = q;
                     sum[3 * j + 3] = sum[3 * j] + ((q >> 16) & 255);
                     sum[3 * j + 4] = sum[3 * j + 1] + ((q >> 8) & 255);
                     sum[3 * j + 5] = sum[3 * j + 2] + (q & 255);
                 }
             }
-            auto argb_at = [&](int32_t j) { return cache ? tex[j - imin] : argb_of(texel(j)); };
+            auto argb_at = [&](int32_t j) { return cache ? tex[j - imin] : argb_of(tex_at(j)); };
             for (int h = h0; h <= h1; ++h) {
                 double xc = (h + 0.5) / kScale;
-                double t = mirror ? tex0 + (fa + 0.5 - xc) * s2 : tex0 + (xc - fa - 0.5) * s2;
+                double t = mir ? tex0 + (fa + 0.5 - xc) * S2 : tex0 + (xc - fa - 0.5) * S2;
                 double ti = t / 1048576.0;
                 int32_t i = std::clamp(static_cast<int32_t>(std::floor(ti)), imin, imax);
                 double f = ti - i;
                 uint32_t p0 = argb_at(i);
                 // Magnified texture: blend with the neighbour the coordinate moves towards; minified: the average
                 // of the texels under the sub-pixel.
-                double foot = std::abs(s2) / 1048576.0 / kScale;
+                double foot = std::abs(S2) / 1048576.0 / kScale;
                 if (foot > 1.0) {
                     int32_t j0 = std::max(imin, static_cast<int32_t>(std::floor(ti - foot / 2))),
                             j1 = std::min({imax, static_cast<int32_t>(std::floor(ti + foot / 2)), j0 + 15});
@@ -1366,13 +1425,13 @@ void HdRenderer::on_span_after(Context& c, unsigned addr) {
                         }
                     } else {
                         for (int32_t j = j0; j <= j1; ++j, ++n) {
-                            uint32_t q = argb_of(texel(j));
+                            uint32_t q = argb_of(tex_at(j));
                             acc[0] += (q >> 16) & 255, acc[1] += (q >> 8) & 255, acc[2] += q & 255;
                         }
                     }
                     if (n) row[h] = 0xff000000u | (acc[0] + n / 2) / n << 16 | (acc[1] + n / 2) / n << 8 | (acc[2] + n / 2) / n;
                     else row[h] = p0;
-                } else if (std::abs(s2) < 0x100000 && f > 0.0) {
+                } else if (std::abs(S2) < 0x100000 && f > 0.0) {
                     uint32_t p1 = argb_at(std::clamp(i + 1, imin, imax));
                     auto mix = [&](int sh) { return static_cast<uint32_t>(((p0 >> sh) & 255) * (1 - f) + ((p1 >> sh) & 255) * f + 0.5); };
                     row[h] = 0xff000000u | mix(16) << 16 | mix(8) << 8 | mix(0);
@@ -1381,8 +1440,7 @@ void HdRenderer::on_span_after(Context& c, unsigned addr) {
                 }
             }
         }
-        ++r.span_rows_hd_;
-    }
+    });
     if (bx1 >= 0) b.hd_rects.push_back({bx0, by0, bx1, by1});
 }
 
