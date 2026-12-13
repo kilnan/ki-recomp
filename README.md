@@ -122,6 +122,10 @@ cmake --build build && ctest --test-dir build
   `%APPDATA%\kilnan\KIRecompiled\`.
 - The Windows build targets x86-64-v2 (SSE4.2: Intel from 2008, AMD from
   2011), so the HD floors' `std::floor` is one instruction instead of a call.
+- The HD picture is drawn on the CPU, on several threads (half the logical
+  CPUs, at most 8; `KI_HD_THREADS=n` to change it). On a Ryzen 7 2700X the
+  slowest fight frames of the sky stage went from 19 to 11 ms, with the same
+  pictures.
 
 Tested on Windows 11 x64 with MSYS2 UCRT64, GCC 16.2, CMake 4.5 and SDL2
 2.32 (sdl2-compat) on a 4K display at 200% scaling:
