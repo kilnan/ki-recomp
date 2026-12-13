@@ -1387,7 +1387,7 @@ void HdRenderer::on_span_after(Context& c, unsigned addr) {
             double tl = mir ? tex0 + (fa - L) * S2 : tex0 + (L - fa) * S2, tr = mir ? tex0 + (fa - R) * S2 : tex0 + (R - fa) * S2;
             int32_t imin = static_cast<int32_t>(std::floor(std::min(tl, tr) / 1048576.0)), imax = static_cast<int32_t>(std::floor(std::max(tl, tr) / 1048576.0));
             // Those texels as ARGB, read once, with running sums of each channel for the minified average
-            // (the same sums as adding them up tex_at by tex_at).
+            // (the same sums as adding them up texel by texel).
             const bool cache = static_cast<int64_t>(imax) - imin < 65536;
             std::vector<uint32_t>& tex = span_tex;
             std::vector<uint32_t>& sum = span_sum;
