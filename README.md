@@ -231,6 +231,7 @@ rebind any input; bindings are saved in `pad_map.txt` in the preferences folder)
 | G | controller setup: connected pads, live test, rebind every input (saved) |
 | key left of 1, or F1 | console over the top half of the picture (the game keeps running): `help` lists the commands, e.g. `pause`, `stage 12`, `opponent orchid`, `3d off`, `models`, `model NAME` (another 3D model for the same fighter, without restarting). Enter runs, Up/Down recall, Tab completes, Esc closes. `--console "cmd; cmd"` runs commands at start |
 | V | 16:9 / 4:3 (remembered; also `--aspect 16:9`): the sides continue the picture's edges, and on stages drawn from a wide panorama (6, 7, 8) show the real background, in HD |
+| F11 or Alt+Enter | full screen on/off (also `--fullscreen`): borderless, the desktop's resolution, the picture centred |
 | P | pause (H still works, to compare) |
 | R | reset (restarts like switching the board off and on) |
 | F6 / F7 | opponent / stage of the next fight: the game's, then each in turn (title bar; on a Mac keyboard hold Fn) |

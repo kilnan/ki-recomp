@@ -1,6 +1,6 @@
 // Plays the recompiled Killer Instinct program in a window (SDL2).
 //
-// usage: ki_play [--data <dir>] [--scale N] [--mute] [--opponent NAMES] [--stage N,...]
+// usage: ki_play [--data <dir>] [--scale N] [--mute] [--fullscreen] [--opponent NAMES] [--stage N,...]
 //        ki_play --boot <snapshot dir|rom> --disk <kinst.img> --rom <ki-l15d.u98>
 //                [--sound-roms <dir>] [--scale N] [--mute]      (development)
 //
@@ -164,9 +164,11 @@ int main(int argc, char** argv) {
     std::string aspect_arg;
     int scale = 3;
     bool mute = false;
+    bool fullscreen = false;  // --fullscreen; F11 or Alt+Enter switch while playing
     for (int i = 1; i < argc; ++i) {
         std::string k = argv[i];
         if (k == "--mute") { mute = true; continue; }
+        if (k == "--fullscreen") { fullscreen = true; continue; }
         if (i + 1 >= argc) break;
         std::string v = argv[++i];
         if (k == "--boot") boot = v;
@@ -211,6 +213,13 @@ int main(int argc, char** argv) {
         write_text(pref_path() + "aspect.txt", wide ? "16:9" : "4:3");
     };
     set_aspect(wide);
+    // Full screen: a borderless window the size of the desktop (the display mode is not changed),
+    // the picture letterboxed by the logical size.
+    auto set_fullscreen = [&](bool on) {
+        SDL_SetWindowFullscreen(window, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE);
+    };
+    if (fullscreen) set_fullscreen(true);
     SDL_Texture* ambient = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, 40, 30);
     SDL_SetTextureScaleMode(ambient, SDL_ScaleModeLinear);
     SDL_Texture* texture =
@@ -599,6 +608,10 @@ int main(int argc, char** argv) {
                     std::exit(0);
                 }
                 if (ev.type == SDL_KEYDOWN && ev.key.keysym.scancode == SDL_SCANCODE_TAB && !ev.key.repeat) turbo = !turbo;
+                if (ev.type == SDL_KEYDOWN && !ev.key.repeat &&
+                    (ev.key.keysym.scancode == SDL_SCANCODE_F11 ||
+                     (ev.key.keysym.scancode == SDL_SCANCODE_RETURN && (ev.key.keysym.mod & KMOD_ALT))))
+                    set_fullscreen(!(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP));
                 if (ev.type == SDL_KEYDOWN && !ev.key.repeat &&
                     (ev.key.keysym.scancode == SDL_SCANCODE_F6 || ev.key.keysym.scancode == SDL_SCANCODE_F7)) {
                     // Next fight: off -> 0 -> 1 ... -> off. Replaces any --opponent / --stage list.
