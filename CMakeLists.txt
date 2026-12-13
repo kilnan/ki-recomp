@@ -262,6 +262,27 @@ if(KI_BUILD_FULL)
       enable_language(RC)
       target_sources(ki_play PRIVATE tools/windows/ki_play.rc)
       target_link_libraries(ki_play PRIVATE SDL2::SDL2main)  # before SDL2, which it calls
+      # Windows finds DLLs next to the executable, not on CMAKE_PREFIX_PATH:
+      # copy SDL2.dll into the build folder so build\ki_play.exe starts from
+      # any shell. MSYS2's SDL2 is sdl2-compat, which loads SDL3.dll (and that
+      # libiconv-2.dll) from the same folder: copy those too when they are there.
+      # Release zips ship the official SDL2.dll instead (tools/package_windows.sh).
+      get_target_property(ki_sdl2_dll SDL2::SDL2 IMPORTED_LOCATION_RELEASE)
+      if(NOT ki_sdl2_dll)
+        get_target_property(ki_sdl2_dll SDL2::SDL2 IMPORTED_LOCATION)
+      endif()
+      if(ki_sdl2_dll)
+        get_filename_component(ki_sdl2_dir "${ki_sdl2_dll}" DIRECTORY)
+        set(ki_sdl_dlls "${ki_sdl2_dll}")
+        foreach(ki_dll SDL3.dll libiconv-2.dll)
+          if(EXISTS "${ki_sdl2_dir}/${ki_dll}")
+            list(APPEND ki_sdl_dlls "${ki_sdl2_dir}/${ki_dll}")
+          endif()
+        endforeach()
+        add_custom_command(TARGET ki_play POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ki_sdl_dlls} "$<TARGET_FILE_DIR:ki_play>"
+          VERBATIM)
+      endif()
     endif()
     target_link_libraries(ki_play PRIVATE SDL2::SDL2)
     if(KI_WITH_CHD)
