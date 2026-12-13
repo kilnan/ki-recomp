@@ -620,7 +620,11 @@ decide on which side of a frame edge the wait ends. This is **[H]**.
     - The SDL DLLs are now copied next to `build/ki_play.exe`.
     - The window size follows the display DPI (the process is per-monitor DPI
       aware, so sizes are pixels, not points).
-  - Not tested: HD pack, 3D renderer through WGL, gamepads.
+  - HD pack and 3D fighters: checked with a partial HD pack, on an NVIDIA GTX
+    1660 through a WGL OpenGL 4.1 core context. `ki_run`'s HD statistics and
+    its SD frame are the same as on macOS. The HD frame differs only by GPU
+    rounding (6.5% of pixels, 27 of 1.2 M by more than 16 levels).
+  - Not tested: the full HD pack, `--scenery` on its stage, gamepads.
 - **Negative control:** rerun after these changes, same result as §7 (10/10
   caught, one known gap, two equivalent mutants).
 

@@ -131,10 +131,18 @@ Tested on Windows 11 x64 with MSYS2 UCRT64, GCC 16.2, CMake 4.5 and SDL2
   starts, plays sound and reacts to the keyboard (coin, start, character
   select). R (reset, which restarts the process) works, also with spaces in
   the paths. The window is sized by the display's DPI.
-- **Not tested:** gamepads (none connected), HD pack, `--model3d` and
-  `--scenery` (OpenGL through WGL), the MAME-based tools and the capture tests
-  (`traces/` was not available, so `ctest` runs only `runtime_selftest`), and
-  MSVC.
+- **HD and 3D:** checked with part of the HD pack (6,540 of its 49,352 files)
+  on an NVIDIA GTX 1660. `--hd-pack` and `--model3d` work in `ki_run` and
+  `ki_play`: the 3D fighters are drawn on the GPU through a WGL OpenGL 4.1
+  context.
+  - On the same partial pack, `ki_run`'s HD statistics are the same as on
+    macOS, and the SD frame is equal byte for byte.
+  - The HD frame differs from macOS only as two GPUs do: 6.5% of the pixels,
+    almost all by a few levels.
+- **Not tested:** gamepads (none connected); the full HD pack; `--scenery`
+  (loaded without errors, but not seen on its stage); the MAME-based tools;
+  the capture tests (`traces/` was not available, so `ctest` runs only
+  `runtime_selftest`); MSVC.
 
 ## Game data (not included, never committed)
 
