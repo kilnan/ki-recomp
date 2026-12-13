@@ -598,23 +598,45 @@ void HdRenderer::draw(Bank& b, const Image& im, int x0, int y0, int x1, int y1, 
     int dx0 = x0 * kScale, dy0 = y0 * kScale, dw = (x1 - x0 + 1) * kScale, dh = (y1 - y0 + 1) * kScale;
     const int iw = im.iw, ih = im.ih;
     auto at = [&](int x, int y) { return im.argb[static_cast<size_t>(y) * iw + x]; };
+    // The source columns of each target column, once per sprite instead of once per pixel.
+    const int x_first = std::max(0, -dx0), x_last = std::min(dw - 1, kW - 1 - dx0);
+    if (x_first > x_last) return;
+    struct Col { int sx0, sx1, wx; };
+    static thread_local std::vector<Col> cols;
+    cols.resize(static_cast<size_t>(x_last - x_first + 1));
+    for (int x = x_first; x <= x_last; ++x) {
+        int fx = std::max(0, ((2 * x + 1) * iw * 128) / dw - 128);
+        int sx0 = std::min(iw - 1, fx >> 8), sx1 = std::min(iw - 1, sx0 + 1);
+        if (mirror) sx0 = iw - 1 - sx0, sx1 = iw - 1 - sx1;
+        cols[x - x_first] = {sx0, sx1, fx & 255};
+    }
     for (int y = 0; y < dh; ++y) {
         int ty = dy0 + y;
         if (ty < 0 || ty >= kH) continue;
         // Source position in 1/256 pixel.
         int fy = std::max(0, ((2 * y + 1) * ih * 128) / dh - 128);
         int sy0 = std::min(ih - 1, fy >> 8), sy1 = std::min(ih - 1, sy0 + 1), wy = fy & 255;
-        for (int x = 0; x < dw; ++x) {
+        for (int x = x_first; x <= x_last; ++x) {
             int tx = dx0 + x;
-            if (tx < 0 || tx >= kW) continue;
-            int fx = std::max(0, ((2 * x + 1) * iw * 128) / dw - 128);
-            int sx0 = std::min(iw - 1, fx >> 8), sx1 = std::min(iw - 1, sx0 + 1), wx = fx & 255;
-            if (mirror) sx0 = iw - 1 - sx0, sx1 = iw - 1 - sx1;
+            const Col& col = cols[x - x_first];
+            const int sx0 = col.sx0, sx1 = col.sx1, wx = col.wx;
             uint32_t p00 = at(sx0, sy0), p01 = at(sx1, sy0), p10 = at(sx0, sy1), p11 = at(sx1, sy1);
+            const int wt[4] = {(256 - wx) * (256 - wy), wx * (256 - wy), (256 - wx) * wy, wx * wy};
+            if ((p00 & p01 & p10 & p11) >> 24 == 255) {
+                // All four opaque: alpha is 255 throughout, so the un-premultiplied colour below is the weighted
+                // sum over 2^16 and covers the target entirely (the same integers, without the divisions).
+                uint32_t out = 0xff000000u;
+                for (int ch = 0; ch < 3; ++ch) {
+                    const int sh = 16 - 8 * ch;
+                    out |= (((p00 >> sh) & 255) * wt[0] + ((p01 >> sh) & 255) * wt[1] + ((p10 >> sh) & 255) * wt[2] +
+                            ((p11 >> sh) & 255) * wt[3]) >> 16 << sh;
+                }
+                b.hd[static_cast<size_t>(ty) * kW + tx] = out;
+                continue;
+            }
             // Premultiplied by alpha, so transparent neighbours do not darken the edge.
             uint32_t acc[4] = {0, 0, 0, 0};
             const uint32_t px[4] = {p00, p01, p10, p11};
-            const int wt[4] = {(256 - wx) * (256 - wy), wx * (256 - wy), (256 - wx) * wy, wx * wy};
             for (int k = 0; k < 4; ++k) {
                 uint32_t a = px[k] >> 24;
                 acc[3] += a * wt[k];
