@@ -196,8 +196,28 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
-    SDL_Window* window = SDL_CreateWindow(kTitle, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 320 * scale,
-                                          240 * scale, SDL_WINDOW_RESIZABLE);
+    int window_w = 320 * scale, window_h = 240 * scale;
+#ifdef _WIN32
+    // The manifest makes the process per-monitor DPI aware, so window sizes
+    // are in pixels: at 200% display scaling 960x720 would be half as large
+    // as on macOS, where it is in points. Scale by the display's DPI (96 is
+    // 100%), but stay within the screen's usable area.
+    float dpi = 0;
+    if (SDL_GetDisplayDPI(0, nullptr, &dpi, nullptr) == 0 && dpi > 96.f) {
+        window_w = static_cast<int>(window_w * dpi / 96.f);
+        window_h = static_cast<int>(window_h * dpi / 96.f);
+        SDL_Rect usable;
+        if (SDL_GetDisplayUsableBounds(0, &usable) == 0 && usable.h > 0) {
+            const int max_h = usable.h * 9 / 10;  // room for the title bar
+            if (window_h > max_h) {
+                window_w = window_w * max_h / window_h;
+                window_h = max_h;
+            }
+        }
+    }
+#endif
+    SDL_Window* window = SDL_CreateWindow(kTitle, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, window_w,
+                                          window_h, SDL_WINDOW_RESIZABLE);
     SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
     // 16:9: the 4:3 picture in the middle of a 427x240 view; the sides show a
     // blurred, darkened copy of the picture ("ambient"). V switches, remembered.
