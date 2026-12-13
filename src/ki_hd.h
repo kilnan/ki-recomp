@@ -97,6 +97,7 @@ public:
 private:
     void upscale_pixel(Bank& b, const uint16_t* lo, int x, int y);
     std::vector<uint8_t> scratch_;
+    std::vector<uint32_t> span_tex_, span_sum_;  // on_span_after: one sub-row's texels and their running sums
     void invalidate(const Context& c, uint32_t bank);
     // A stage panorama (panoramas.txt): its original pixels (to tell where the
     // game drew over its copy) and the HD picture, (w * 4) x (h * 4).

@@ -516,25 +516,30 @@ void HdRenderer::upscale_pixel(Bank& b, const uint16_t* lo, int x, int y) {
     // Bilinear 4x: subpixel u of pixel x samples x-1/x (u < 2) or x/x+1,
     // with weights in eighths.
     static const int kNear[4] = {-1, -1, 1, 1}, kWfar[4] = {3, 1, 1, 3};
-    int nb[3][3][3];  // [dy+1][dx+1][channel]
+    // The three channels side by side in 16-bit lanes of one integer: the weighted sums stay below 2^16
+    // (255 * 64 + 32), so no lane carries into the next and the result is that of each channel alone.
+    auto lanes = [](uint16_t p) {
+        auto e = [](uint64_t v) { return v << 3 | v >> 2; };
+        return e(p & 31) | e((p >> 5) & 31) << 16 | e((p >> 10) & 31) << 32;
+    };
+    uint64_t nb[3][3];  // [dy+1][dx+1]
     for (int dy = -1; dy <= 1; ++dy)
-        for (int dx = -1; dx <= 1; ++dx) {
-            uint16_t p = lo[std::clamp(y + dy, 0, 239) * 320 + std::clamp(x + dx, 0, 319)];
-            nb[dy + 1][dx + 1][0] = (p & 31) << 3 | (p & 31) >> 2;
-            nb[dy + 1][dx + 1][1] = ((p >> 5) & 31) << 3 | ((p >> 5) & 31) >> 2;
-            nb[dy + 1][dx + 1][2] = ((p >> 10) & 31) << 3 | ((p >> 10) & 31) >> 2;
-        }
+        for (int dx = -1; dx <= 1; ++dx)
+            nb[dy + 1][dx + 1] = lanes(lo[std::clamp(y + dy, 0, 239) * 320 + std::clamp(x + dx, 0, 319)]);
+    // Horizontal first, then vertical: the same integer sums as weighting the four neighbours at once.
+    uint64_t hz[3][kScale];  // [row dy+1][u4]
+    for (int r = 0; r < 3; ++r)
+        for (int u4 = 0; u4 < kScale; ++u4)
+            hz[r][u4] = nb[r][1] * static_cast<uint64_t>(8 - kWfar[u4]) + nb[r][1 + kNear[u4]] * static_cast<uint64_t>(kWfar[u4]);
+    constexpr uint64_t kHalf = 32ull | 32ull << 16 | 32ull << 32;
     for (int v4 = 0; v4 < kScale; ++v4) {
-        int oy = kNear[v4], wy = kWfar[v4];
+        const int oy = kNear[v4];
+        const uint64_t wy = static_cast<uint64_t>(kWfar[v4]);
         uint32_t* row = &b.hd[(y * kScale + v4) * kW + x * kScale];
         for (int u4 = 0; u4 < kScale; ++u4) {
-            int ox = kNear[u4], wx = kWfar[u4];
-            int out[3];
-            for (int ch = 0; ch < 3; ++ch)
-                out[ch] = (nb[1][1][ch] * (8 - wx) * (8 - wy) + nb[1][1 + ox][ch] * wx * (8 - wy) +
-                           nb[1 + oy][1][ch] * (8 - wx) * wy + nb[1 + oy][1 + ox][ch] * wx * wy + 32) >> 6;
-            row[u4] = 0xff000000u | static_cast<uint32_t>(out[0]) << 16 | static_cast<uint32_t>(out[1]) << 8 |
-                      static_cast<uint32_t>(out[2]);
+            const uint64_t o = (hz[1][u4] * (8 - wy) + hz[1 + oy][u4] * wy + kHalf) >> 6;
+            row[u4] = 0xff000000u | static_cast<uint32_t>(o & 255) << 16 | static_cast<uint32_t>(o >> 16 & 255) << 8 |
+                      static_cast<uint32_t>(o >> 32 & 255);
         }
     }
     b.owned[y * 320 + x] = 0;
@@ -546,9 +551,11 @@ void HdRenderer::sync(const Context& c, uint32_t bank) {
     // A changed pixel's own block, and the blocks of its neighbours, which
     // interpolate towards it (left stale they draw thin outlines where
     // something moved); not neighbours an HD image owns.
+    // Called for every floor polygon (some 110 a frame on the sky stage): todo stays all zero between calls,
+    // and only the rows around the changed ones are scanned and cleared.
     std::vector<uint8_t>& todo = scratch_;
-    todo.assign(320 * 240, 0);
-    bool any = false;
+    if (todo.size() != 320 * 240) todo.assign(320 * 240, 0);
+    int y_first = 240, y_last = -1;
     for (int y = 0; y < 240; ++y) {
         if (!std::memcmp(lo + y * 320, &b.shadow[y * 320], 640)) continue;  // most rows are unchanged
         for (int x = 0; x < 320; ++x) {
@@ -556,7 +563,7 @@ void HdRenderer::sync(const Context& c, uint32_t bank) {
             uint16_t& s = b.shadow[y * 320 + x];
             if (v == s) continue;
             s = v;
-            any = true;
+            y_first = std::min(y_first, y), y_last = y;
             for (int dy = -1; dy <= 1; ++dy)
                 for (int dx = -1; dx <= 1; ++dx) {
                     int nx = x + dx, ny = y + dy;
@@ -566,10 +573,10 @@ void HdRenderer::sync(const Context& c, uint32_t bank) {
                 }
         }
     }
-    if (!any) return;
-    for (int y = 0; y < 240; ++y)
+    if (y_last < 0) return;
+    for (int y = std::max(y_first - 1, 0); y <= std::min(y_last + 1, 239); ++y)
         for (int x = 0; x < 320; ++x)
-            if (todo[y * 320 + x]) upscale_pixel(b, lo, x, y);
+            if (todo[y * 320 + x]) upscale_pixel(b, lo, x, y), todo[y * 320 + x] = 0;
 }
 
 void HdRenderer::invalidate(const Context& c, uint32_t bank) {
@@ -1298,13 +1305,31 @@ void HdRenderer::on_span_after(Context& c, unsigned addr) {
             // Texels this row can reach (the blend never reads past the texture's used part).
             double tl = mirror ? tex0 + (fa - L) * s2 : tex0 + (L - fa) * s2, tr = mirror ? tex0 + (fa - R) * s2 : tex0 + (R - fa) * s2;
             int32_t imin = static_cast<int32_t>(std::floor(std::min(tl, tr) / 1048576.0)), imax = static_cast<int32_t>(std::floor(std::max(tl, tr) / 1048576.0));
+            // Those texels as ARGB, read once, with running sums of each channel for the minified average
+            // (the same sums as adding them up texel by texel).
+            const bool cache = static_cast<int64_t>(imax) - imin < 65536;
+            std::vector<uint32_t>& tex = r.span_tex_;
+            std::vector<uint32_t>& sum = r.span_sum_;
+            if (cache) {
+                const int32_t n_tex = imax - imin + 1;
+                tex.resize(n_tex), sum.resize(3 * (n_tex + 1));
+                sum[0] = sum[1] = sum[2] = 0;
+                for (int32_t j = 0; j < n_tex; ++j) {
+                    const uint32_t q = argb_of(texel(imin + j));
+                    tex[j] = q;
+                    sum[3 * j + 3] = sum[3 * j] + ((q >> 16) & 255);
+                    sum[3 * j + 4] = sum[3 * j + 1] + ((q >> 8) & 255);
+                    sum[3 * j + 5] = sum[3 * j + 2] + (q & 255);
+                }
+            }
+            auto argb_at = [&](int32_t j) { return cache ? tex[j - imin] : argb_of(texel(j)); };
             for (int h = h0; h <= h1; ++h) {
                 double xc = (h + 0.5) / kScale;
                 double t = mirror ? tex0 + (fa + 0.5 - xc) * s2 : tex0 + (xc - fa - 0.5) * s2;
                 double ti = t / 1048576.0;
                 int32_t i = std::clamp(static_cast<int32_t>(std::floor(ti)), imin, imax);
                 double f = ti - i;
-                uint32_t p0 = argb_of(texel(i));
+                uint32_t p0 = argb_at(i);
                 // Magnified texture: blend with the neighbour the coordinate moves towards; minified: the average
                 // of the texels under the sub-pixel.
                 double foot = std::abs(s2) / 1048576.0 / kScale;
@@ -1312,14 +1337,21 @@ void HdRenderer::on_span_after(Context& c, unsigned addr) {
                     int32_t j0 = std::max(imin, static_cast<int32_t>(std::floor(ti - foot / 2))),
                             j1 = std::min({imax, static_cast<int32_t>(std::floor(ti + foot / 2)), j0 + 15});
                     unsigned acc[3] = {}, n = 0;
-                    for (int32_t j = j0; j <= j1; ++j, ++n) {
-                        uint32_t q = argb_of(texel(j));
-                        acc[0] += (q >> 16) & 255, acc[1] += (q >> 8) & 255, acc[2] += q & 255;
+                    if (cache) {
+                        if (j1 >= j0) {
+                            n = static_cast<unsigned>(j1 - j0 + 1);
+                            for (int ch = 0; ch < 3; ++ch) acc[ch] = sum[3 * (j1 + 1 - imin) + ch] - sum[3 * (j0 - imin) + ch];
+                        }
+                    } else {
+                        for (int32_t j = j0; j <= j1; ++j, ++n) {
+                            uint32_t q = argb_of(texel(j));
+                            acc[0] += (q >> 16) & 255, acc[1] += (q >> 8) & 255, acc[2] += q & 255;
+                        }
                     }
                     if (n) row[h] = 0xff000000u | (acc[0] + n / 2) / n << 16 | (acc[1] + n / 2) / n << 8 | (acc[2] + n / 2) / n;
                     else row[h] = p0;
                 } else if (std::abs(s2) < 0x100000 && f > 0.0) {
-                    uint32_t p1 = argb_of(texel(std::clamp(i + 1, imin, imax)));
+                    uint32_t p1 = argb_at(std::clamp(i + 1, imin, imax));
                     auto mix = [&](int sh) { return static_cast<uint32_t>(((p0 >> sh) & 255) * (1 - f) + ((p1 >> sh) & 255) * f + 0.5); };
                     row[h] = 0xff000000u | mix(16) << 16 | mix(8) << 8 | mix(0);
                 } else {
