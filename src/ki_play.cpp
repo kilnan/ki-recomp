@@ -26,10 +26,7 @@
 // fights (in turn, one per fight); F6 / F7 cycle the opponent / stage of the
 // next fight (shown in the title bar).
 #include <SDL.h>
-#ifdef _WIN32
-#include <process.h>
-#define execv _execv
-#else
+#ifndef _WIN32
 #include <unistd.h>
 #endif
 
@@ -43,14 +40,20 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "ki/kinst_board.h"
 #include "ki/runtime.h"
 #include "ki_boot.h"
+#include "ki_console.h"
 #include "ki_fight.h"
 #include "ki_pad.h"
 #include "ki_pad_ui.h"
+#include "ki_platform.h"
+#ifdef _WIN32
+#define execv ki::exec_quoted
+#endif
 #ifdef KI_HAVE_FILES
 #include "ki_files.h"
 #endif
@@ -135,7 +138,7 @@ void save_sectors(const std::string& path, const ki::KinstBoard& board, const st
             f.write(reinterpret_cast<const char*>(&board.disk()[lba * 512ull]), 512);
         }
     }
-    std::rename(tmp.c_str(), path.c_str());
+    ki::replace_file(tmp, path);
 }
 
 std::vector<uint32_t> saved_lbas(const std::string& path) {
@@ -153,7 +156,10 @@ char** g_argv = nullptr;  // for the reset key
 
 int main(int argc, char** argv) {
     g_argv = argv;
-    std::string boot, disk, rom, sound_roms, data, hd_pack;
+    std::string boot, disk, rom, sound_roms, data, hd_pack, model3d;
+    int model3d_look = 0;
+    std::string scenery3d;
+    std::string console_start;  // --console "cmd; cmd": run when the game starts
     static ki::FightChoice fight;
     std::string aspect_arg;
     int scale = 3;
@@ -170,6 +176,10 @@ int main(int argc, char** argv) {
         else if (k == "--sound-roms") sound_roms = v;
         else if (k == "--data") data = v;
         else if (k == "--hd-pack") hd_pack = v;
+        else if (k == "--console") console_start = v;
+        else if (k == "--scenery") scenery3d = v;  // with --model3d: a .k3s set standing on the sky stage's floor (9 switches)
+        else if (k == "--model3d-look") model3d_look = std::stoi(v);  // 0 arcade, 1 dark steel (7 switches)
+        else if (k == "--model3d") model3d = v;  // with --hd-pack: a .k3d model drawn in place of its sprites (3 switches)
         else if (k == "--aspect") aspect_arg = v;  // 16:9 or 4:3 (remembered; V switches while playing)
         else if (k == "--opponent" && !ki::parse_characters(v, fight.opponents)) {
             std::fprintf(stderr, "--opponent: names or numbers 0-10 (jago combo spinal thunder glacius fulgore cinder sabrewulf orchid riptor eyedol)\n");
@@ -221,7 +231,7 @@ int main(int argc, char** argv) {
         disk_image = ki::read_file_or_die(disk);
         boot_rom = ki::read_file_or_die(rom);
         if (sound_roms.empty()) {
-            size_t slash = rom.find_last_of('/');
+            size_t slash = rom.find_last_of(ki::kPathSeparators);
             sound_roms = slash == std::string::npos ? "." : rom.substr(0, slash);
         }
         if (FILE* f = std::fopen((sound_roms + "/u10-l1").c_str(), "rb")) {
@@ -255,7 +265,7 @@ int main(int argc, char** argv) {
                 SDL_free(ev.drop.file);
                 // A dropped file (kinst.zip, kinst.chd) stands for its folder.
                 if (!ki::load_game_files(dropped, files, error, prefs)) {
-                    size_t slash = dropped.find_last_of('/');
+                    size_t slash = dropped.find_last_of(ki::kPathSeparators);
                     std::string parent = slash == std::string::npos ? dropped : dropped.substr(0, slash);
                     std::string e2;
                     if (ki::load_game_files(parent, files, e2, prefs)) dropped = parent;
@@ -311,6 +321,11 @@ int main(int argc, char** argv) {
 
 #ifdef KI_HAVE_HD
     static ki::HdRenderer hd;
+    static ki::Model3d model;
+    static std::vector<std::unique_ptr<ki::Model3d>> more_models;  // --model3d A.k3d,B.k3d: one per character (and those the console loaded)
+    static std::vector<std::pair<std::string, ki::Model3d*>> shown_models;  // the further models in use: file, model
+    const std::string model_dir = model3d.find_first_of(ki::kPathSeparators) == std::string::npos ? "." : model3d.substr(0, model3d.find_last_of(ki::kPathSeparators, model3d.find(',')));
+    const std::string first_model = model3d.substr(0, model3d.find(','));
     bool hd_on = false;
     if (!hd_pack.empty()) {
         if (hd.load_pack(hd_pack)) {
@@ -319,6 +334,32 @@ int main(int argc, char** argv) {
             hd_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
                                            ki::HdRenderer::kW, ki::HdRenderer::kH);
             std::fprintf(stderr, "HD pack: %zu sprites, %zu shapes (H switches HD on and off)\n", hd.pack_size(), hd.shape_count());
+            if (!model3d.empty()) {
+                std::string others;
+                if (size_t c = model3d.find(','); c != std::string::npos) others = model3d.substr(c + 1), model3d.resize(c);
+                if (model.load(model3d)) {
+                    hd.set_model(&model);
+                    for (size_t i = 0; i < others.size();) {
+                        size_t j = std::min(others.find(',', i), others.size());
+                        auto m = std::make_unique<ki::Model3d>();
+                        if (m->load(others.substr(i, j - i))) hd.add_model(m.get()), shown_models.push_back({others.substr(i, j - i), m.get()}), more_models.push_back(std::move(m));
+                        else std::fprintf(stderr, "no 3D model in %s\n", others.substr(i, j - i).c_str());
+                        i = j + 1;
+                    }
+                    model.look = std::clamp(model3d_look, 0, ki::Model3d::kLooks - 1);
+                    // --scenery A.k3s[,B.k3s...]: the first is loaded now, the others when their stage comes up.
+                    for (size_t i = 0, n = 0; i < scenery3d.size(); ++n) {
+                        size_t j = std::min(scenery3d.find(',', i), scenery3d.size());
+                        const std::string one = scenery3d.substr(i, j - i);
+                        if (n) model.add_stage_file(one);
+                        else if (!model.load_scenery(one)) std::fprintf(stderr, "no 3D scenery in %s\n", one.c_str());
+                        i = j + 1;
+                    }
+                    std::fprintf(stderr, "3D model: %zu poses, drawn on the %s (3 switches it on and off, 4 the in-between poses, 7 the look)\n", model.pose_count(), model.on_gpu() ? "GPU" : "CPU");
+                } else {
+                    std::fprintf(stderr, "no 3D model in %s\n", model3d.c_str());
+                }
+            }
         } else {
             std::fprintf(stderr, "no HD pack in %s\n", hd_pack.c_str());
         }
@@ -342,6 +383,7 @@ int main(int argc, char** argv) {
     // Controller bindings: G opens the setup screen (game paused meanwhile).
     static std::vector<ki::pad::Action> pad_actions = ki::pad::load_bindings(pref_path() + "pad_map.txt");
     static ki::pad::SetupScreen pad_setup(pad_actions, pref_path() + "pad_map.txt");
+    static ki::Console console;  // the key left of 1, or F1
     auto present = [&](ki::Context& ctx) {
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderClear(renderer);
@@ -413,8 +455,124 @@ int main(int argc, char** argv) {
         SDL_RenderSetViewport(renderer, &area);
         pad_setup.draw(renderer, pads);
         SDL_RenderSetViewport(renderer, nullptr);
+        console.draw(renderer);
         SDL_RenderPresent(renderer);
     };
+    auto on_off = [](const std::vector<std::string>& a, bool& v) {
+        if (a.size() > 1) v = a[1] == "on" || a[1] == "1";
+        else v = !v;
+        return a[0] + (v ? ": on" : ": off");
+    };
+    auto next_fight = [&]() {
+        return std::string("next fight: opponent ") + (fight.opponents.empty() ? "(game)" : ki::kCharacterNames[fight.opponents[0]]) + ", stage " +
+               (fight.stages.empty() ? "(game)" : std::to_string(fight.stages[0]));
+    };
+    console.add("pause", "stops the game and resumes it (also P)", [&](const std::vector<std::string>& a) {
+        on_off(a, paused);
+        if (audio) SDL_PauseAudioDevice(audio, paused ? 1 : 0);
+        return std::string(paused ? "paused" : "running");
+    });
+    console.add("turbo", "[on|off] runs as fast as it can (also Tab)", [&](const std::vector<std::string>& a) { return on_off(a, turbo); });
+    console.add("aspect", "4:3 | 16:9", [&](const std::vector<std::string>& a) {
+        if (a.size() > 1) set_aspect(a[1] == "16:9");
+        return std::string(wide ? "16:9" : "4:3");
+    });
+    console.add("stage", "N | game: the stage of the next fight (0-15)", [&](const std::vector<std::string>& a) {
+        if (a.size() > 1) {
+            fight.stages.clear();
+            if (a[1] != "game" && !ki::parse_numbers(a[1], ki::kStageCount, fight.stages)) return std::string("stage 0-15, or game");
+            fight.fights = 0;
+        }
+        return next_fight();
+    });
+    console.add("opponent", "NAME | game: the opponent of the next fight", [&](const std::vector<std::string>& a) {
+        if (a.size() > 1) {
+            fight.opponents.clear();
+            if (a[1] != "game" && !ki::parse_characters(a[1], fight.opponents)) {
+                std::string names = "one of:";
+                for (const char* n : ki::kCharacterNames) names += std::string(" ") + n;
+                return names;
+            }
+            fight.fights = 0;
+        }
+        return next_fight();
+    });
+    console.add("reset", "restarts the game", [&](const std::vector<std::string>&) {
+        save();
+        if (audio) SDL_CloseAudioDevice(audio);
+        SDL_Quit();
+        execv(g_argv[0], g_argv);
+        return std::string("reset failed");
+    });
+    console.add("quit", "closes the game", [&](const std::vector<std::string>&) {
+        save();
+        SDL_Quit();
+        std::exit(0);
+        return std::string();
+    });
+#ifdef KI_HAVE_HD
+    console.add("hd", "[on|off] the HD pack (also H)", [&](const std::vector<std::string>& a) { return hd_texture ? on_off(a, hd_on) : std::string("no HD pack"); });
+    console.add("3d", "[on|off] the 3D fighters (also 3)", [&](const std::vector<std::string>& a) { return on_off(a, model.on); });
+    console.add("stage3d", "[on|off] the 3D stages (also 9)", [&](const std::vector<std::string>& a) { return on_off(a, model.scenery); });
+    console.add("floor3d", "[on|off] the 3D floor (also 8)", [&](const std::vector<std::string>& a) { return on_off(a, model.floor3d); });
+    console.add("interp", "[on|off] the in-between poses (also 4)", [&](const std::vector<std::string>& a) { return on_off(a, model.interpolate); });
+    console.add("light", "dynamic | classic | fx on|off: how the 3D fighters are lit (also KI_LIGHT, KI_LIGHT_FX)", [&](const std::vector<std::string>& a) {
+        ki::SceneLight& sl = ki::scene_light();
+        if (a.size() >= 2 && a[1] == "dynamic") sl.dynamic = true;
+        else if (a.size() >= 2 && a[1] == "classic") sl.dynamic = false;
+        else if (a.size() >= 3 && a[1] == "fx") sl.fx = a[2] != "off";
+        else if (a.size() >= 2) return std::string("light dynamic | classic | fx on|off");
+        return std::string("light ") + (sl.dynamic ? "dynamic" : "classic") + ", effect lights " + (sl.fx ? "on" : "off");
+    });
+    console.add("look", "N: the first model's look (also 7)", [&](const std::vector<std::string>& a) {
+        if (a.size() > 1) model.look = std::clamp(std::atoi(a[1].c_str()), 0, ki::Model3d::kLooks - 1);
+        return "look " + std::to_string(model.look);
+    });
+    console.add("models", "the 3D models in use and those in their folder", [&](const std::vector<std::string>&) {
+        std::string out = "in use: " + first_model;
+        for (const auto& m : shown_models) out += ", " + m.first;
+        std::error_code ec;
+        std::vector<std::string> names;
+        for (const auto& e : std::filesystem::directory_iterator(model_dir, ec))
+            if (e.path().extension() == ".k3d") names.push_back(e.path().stem().string());
+        std::sort(names.begin(), names.end());
+        out += "\nin " + model_dir + ":";
+        for (const std::string& n : names) out += " " + n;
+        return out;
+    });
+    console.add("model", "NAME: loads NAME.k3d in place of the model of the same fighter", [&](const std::vector<std::string>& a) {
+        if (a.size() < 2) return std::string("model NAME (models lists them)");
+        if (model.pose_count() == 0) return std::string("start with --model3d first");
+        std::string file = a[1].find_first_of(ki::kPathSeparators) != std::string::npos ? a[1] : model_dir + "/" + a[1];
+        if (file.size() < 4 || file.compare(file.size() - 4, 4, ".k3d") != 0) file += ".k3d";
+        static std::unordered_map<std::string, ki::Model3d*> loaded;  // every model loaded stays: going back to one is immediate
+        for (const auto& m : shown_models) loaded.emplace(m.first, m.second);
+        ki::Model3d* m = nullptr;
+        if (auto it = loaded.find(file); it != loaded.end()) {
+            m = it->second;
+        } else {
+            auto fresh = std::make_unique<ki::Model3d>();
+            if (!fresh->load(file)) return "no 3D model in " + file;
+            m = fresh.get();
+            loaded.emplace(file, m);
+            more_models.push_back(std::move(fresh));
+        }
+        if (m->same_character(model)) return std::string("the first model (") + first_model + ") cannot be changed while running: it also draws the stage";
+        for (auto& s : shown_models)
+            if (s.second == m) return file + " is already in use";
+        for (auto& s : shown_models)
+            if (s.second->same_character(*m)) {
+                std::string was = s.first;
+                hd.replace_model(s.second, m);
+                s = {file, m};
+                return file + " in place of " + was + " (" + std::to_string(m->pose_count()) + " poses)";
+            }
+        hd.add_model(m);
+        shown_models.push_back({file, m});
+        return file + " added (" + std::to_string(m->pose_count()) + " poses)";
+    });
+#endif
+    if (!console_start.empty()) console.run(console_start);
     board.on_vblank = [&](ki::Context& ctx, uint64_t frame) {
         SDL_Event ev;
         for (bool first = true; first || paused || pad_setup.open(); first = false) {
@@ -427,6 +585,8 @@ int main(int argc, char** argv) {
             while (SDL_PollEvent(&ev)) {
                 if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED || ev.type == SDL_QUIT) {
                     // handled below even while the setup screen is open
+                } else if (console.handle(ev)) {
+                    continue;
                 } else if (pad_setup.handle(ev)) {
                     continue;
                 } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.scancode == SDL_SCANCODE_G) {
@@ -489,6 +649,11 @@ int main(int argc, char** argv) {
 #ifdef KI_HAVE_HD
                 if (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.scancode == SDL_SCANCODE_H && hd_texture)
                     hd_on = !hd_on;
+                if (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.scancode == SDL_SCANCODE_3) model.on = !model.on;
+                if (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.scancode == SDL_SCANCODE_4) model.interpolate = !model.interpolate;
+                if (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.scancode == SDL_SCANCODE_8) model.floor3d = !model.floor3d;
+                if (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.scancode == SDL_SCANCODE_9) model.scenery = !model.scenery;
+                if (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.scancode == SDL_SCANCODE_7) model.look = (model.look + 1) % ki::Model3d::kLooks;
 #endif
                 if (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.scancode == SDL_SCANCODE_F5)
                     state.request(ctx);  // taken at the next dispatcher entry
@@ -519,7 +684,7 @@ int main(int argc, char** argv) {
         const Uint8* keys = SDL_GetKeyboardState(nullptr);
         uint32_t p1 = 0xffffffff, p2 = 0xffffffff;
         for (const KeyBit& k : kKeys)
-            if (keys[k.key]) (k.player == 1 ? p1 : p2) &= ~k.bit;
+            if (keys[k.key] && !console.open()) (k.player == 1 ? p1 : p2) &= ~k.bit;  // the console takes the keyboard
         int player = 0;
         for (SDL_GameController* pad : pads)
             if (pad && SDL_GameControllerGetAttached(pad) && player < 2) (player++ == 0 ? p1 : p2) &= ~ki::pad::pressed(pad, pad_actions);

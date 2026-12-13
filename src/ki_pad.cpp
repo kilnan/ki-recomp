@@ -1,5 +1,7 @@
 #include "ki_pad.h"
 
+#include "ki_platform.h"
+
 #include <cctype>
 #include <cstdio>
 #include <fstream>
@@ -86,7 +88,7 @@ void save_bindings(const std::string& path, const std::vector<Action>& actions) 
             f << "  # " << a.name << "\n";
         }
     }
-    std::rename(tmp.c_str(), path.c_str());
+    replace_file(tmp, path);
 }
 
 bool active(SDL_GameController* pad, const Input& in) {

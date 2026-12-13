@@ -58,4 +58,58 @@ void func_8802309c(ki::Context& c) {
     if (ki::hooks::screen_restore_after) ki::hooks::screen_restore_after(c);
 }
 
+// Full-screen RLE picture (the select screen's background).
+void func_8800c598(ki::Context& c) {
+    if (ki::hooks::picture) ki::hooks::picture(c);
+    func_8800c598_original(c);
+    ki::drain(c);
+    if (ki::hooks::picture_after) ki::hooks::picture_after(c);
+}
+
+// Whole-screen darkening.
+void func_8800153c(ki::Context& c) {
+    if (ki::hooks::tint) ki::hooks::tint(c);
+    func_8800153c_original(c);
+    ki::drain(c);
+    if (ki::hooks::tint_after) ki::hooks::tint_after(c);
+}
+
+// Select-screen portrait.
+void func_880250f4(ki::Context& c) {
+    if (ki::hooks::portrait) ki::hooks::portrait(c);
+    func_880250f4_original(c);
+    ki::drain(c);
+    if (ki::hooks::portrait_after) ki::hooks::portrait_after(c);
+}
+
+}  // namespace ki::gen
+
+namespace ki::gen {
+
+// Polygon span routines (floors and other textured polygons): host hooks around each.
+#define KI_SPAN_OVERRIDE(addr)                                        \
+    void func_##addr(ki::Context& c) {                               \
+        if (ki::hooks::span) ki::hooks::span(c, 0x##addr);           \
+        func_##addr##_original(c);                                    \
+        ki::drain(c);                                                 \
+        if (ki::hooks::span_after) ki::hooks::span_after(c, 0x##addr); \
+    }
+KI_SPAN_OVERRIDE(8801aa00)
+KI_SPAN_OVERRIDE(8801aaf0)
+KI_SPAN_OVERRIDE(8801abe0)
+KI_SPAN_OVERRIDE(8801ad14)
+KI_SPAN_OVERRIDE(8801ae48)
+KI_SPAN_OVERRIDE(8801af80)
+KI_SPAN_OVERRIDE(8801b9ac)
+KI_SPAN_OVERRIDE(8801baec)
+KI_SPAN_OVERRIDE(8801bc28)
+KI_SPAN_OVERRIDE(8801bd68)
+KI_SPAN_OVERRIDE(8801c740)
+KI_SPAN_OVERRIDE(8801c820)
+KI_SPAN_OVERRIDE(8801c900)
+KI_SPAN_OVERRIDE(8801ca10)
+KI_SPAN_OVERRIDE(8801cb1c)
+KI_SPAN_OVERRIDE(8801cc30)
+#undef KI_SPAN_OVERRIDE
+
 }  // namespace ki::gen

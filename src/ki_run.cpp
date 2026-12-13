@@ -53,10 +53,10 @@ int main(int argc, char** argv) {
     static std::string trace_path;
     static uint64_t trace_max = 1000000;
     static std::string dump_dir;
-    uint64_t frames = 600, dump_every = 60;
+    uint64_t frames = 600, dump_every = 60, dump_from = 0;
     static uint64_t dram_from = ~0ull, dram_to = 0;
     static uint64_t save_at = 0, load_at = 0, log_sprites = 0;
-    static std::string sprite_dir, hd_pack, screen_dir;
+    static std::string sprite_dir, hd_pack, screen_dir, model3d;
 #ifdef KI_HAVE_HD
     static ki::HdRenderer hd;
 #endif
@@ -69,6 +69,7 @@ int main(int argc, char** argv) {
         else if (k == "--rom") rom = v;
         else if (k == "--frames") frames = std::stoull(v);
         else if (k == "--dump-every") dump_every = std::stoull(v);
+        else if (k == "--dump-from") dump_from = std::stoull(v);  // no dumps before this frame
         else if (k == "--out") out = v;
         else if (k == "--inputs") inputs = v;
         else if (k == "--dump-at") {  // ADDR[:N] = N-th entry (default 1)
@@ -96,6 +97,7 @@ int main(int argc, char** argv) {
             ki::extract_character(static_cast<uint32_t>(std::stoul(v.substr(0, c1), nullptr, 16)),
                                   static_cast<uint32_t>(std::stoul(v.substr(c1 + 1, c2 - c1 - 1), nullptr, 16)), palettes);
         }
+        else if (k == "--model3d") model3d = v;  // with --hd-pack: a .k3d model drawn in place of its sprites
         else if (k == "--hd-pack") hd_pack = v;  // also write 4x frames (hd_frame_N.ppm) with this HD pack
         else if (k == "--dump-screens") screen_dir = v;  // with --hd-pack: full-screen pictures from 0x884a0000
         else if (k == "--opponent") ki::parse_characters(v, fight.opponents);  // as ki_play
@@ -197,11 +199,33 @@ int main(int argc, char** argv) {
             uint32_t& port = e.port == 1 ? board.p1 : board.p2;
             port = e.value ? (port & ~e.bit) : (port | e.bit);
         }
+        bool dump = (frame % dump_every == 0 && frame >= dump_from) || frame >= frames;
 #ifdef KI_HAVE_HD
         // As ki_play does, the shown picture every frame (keeps the HD state the same).
-        if (!hd_pack.empty() && frame % dump_every != 0 && frame < frames) hd.frame(ctx, board.displayed_bank());
+        if (!hd_pack.empty() && !dump) hd.frame(ctx, board.displayed_bank());
+        // KI_HD_COVERAGE=FILE: per frame, the share of non-black pixels only upscaled (not from the HD pack),
+        // and with dumps a mask cov_frame_N.pgm (white: upscaled).
+        static FILE* cov = std::getenv("KI_HD_COVERAGE") ? std::fopen(std::getenv("KI_HD_COVERAGE"), "w") : nullptr;
+        if (cov && !hd_pack.empty()) {
+            if (dump) hd.frame(ctx, board.displayed_bank());
+            const std::vector<uint8_t>& own = hd.owned(board.displayed_bank());
+            const uint16_t* lo = reinterpret_cast<const uint16_t*>(&ctx.sram[board.displayed_bank()]);
+            unsigned lit = 0, up = 0;
+            for (int i = 0; i < 320 * 240; ++i)
+                if (lo[i] & 0x7fff) { ++lit; up += !own[i]; }
+            std::fprintf(cov, "%llu %u %u\n", static_cast<unsigned long long>(frame), lit, up);
+            if (dump) {
+                char cn[64];
+                std::snprintf(cn, sizeof cn, "/cov_frame_%05llu.pgm", static_cast<unsigned long long>(frame));
+                if (FILE* f = std::fopen((out + cn).c_str(), "wb")) {
+                    std::fprintf(f, "P5\n320 240\n255\n");
+                    for (int i = 0; i < 320 * 240; ++i) std::fputc((lo[i] & 0x7fff) && !own[i] ? 255 : 0, f);
+                    std::fclose(f);
+                }
+            }
+        }
 #endif
-        if (frame % dump_every == 0 || frame >= frames) {
+        if (dump) {
             char name[64];
             std::snprintf(name, sizeof name, "/frame_%05llu.ppm", static_cast<unsigned long long>(frame));
             write_ppm(out + name, board.framebuffer_rgb(ctx));
@@ -370,6 +394,22 @@ int main(int argc, char** argv) {
     else state.bind(board, nullptr, {});
     if (!sprite_dir.empty()) ki::start_sprite_extraction(sprite_dir);
     // KI_LOG_DRAWS=FILE: every normal (mode 0) sprite draw, "frame header x y t4" (animation timing studies).
+    // KI_SPAN_STATS: calls and rows drawn per polygon span routine (see hooks::span), printed at the end.
+    static std::map<unsigned, std::pair<uint64_t, uint64_t>> span_stats;
+    if (std::getenv("KI_SPAN_STATS")) {
+        ki::hooks::span = [](ki::Context& c, unsigned a) {
+            int32_t y0 = static_cast<int32_t>(ki::lo32(c.r[5])), y1 = std::min<int32_t>(static_cast<int32_t>(ki::lo32(c.r[7])), 239);
+            auto& s = span_stats[a]; ++s.first; if (y1 >= y0) s.second += y1 - y0 + 1;
+            static int shown = 0;
+            if (std::getenv("KI_SPAN_DUMP") && (a == 0x8801c740 || a == 0x8801c820) && shown < 12 && y1 >= y0) {
+                ++shown;
+                auto R = [&](int i) { return ki::lo32(c.r[i]); };
+                std::fprintf(stderr, "dump %08x a0 %08x a1 %d a2 %08x a3 %d t0 %08x t1 %08x v1 %08x gp %08x s1 %08x s2 %08x s3 %08x bank %d\n", a,
+                             R(4), (int32_t)R(5), R(6), (int32_t)R(7), R(8), R(9), R(3), R(28), R(17), R(18), R(19), c.dram[0x86200] & 1);
+            }
+        };
+        std::atexit([] { for (auto& [a, s] : span_stats) std::fprintf(stderr, "span %08x calls %llu rows %llu\n", a, (unsigned long long)s.first, (unsigned long long)s.second); });
+    }
     if (const char* draws = std::getenv("KI_LOG_DRAWS")) {
         static FILE* f = std::fopen(draws, "w");
         ki::hooks::sprite = [](ki::Context& g) {
@@ -428,6 +468,28 @@ int main(int argc, char** argv) {
 #ifdef KI_HAVE_HD
     if (!hd_pack.empty()) {
         if (!hd.load_pack(hd_pack)) std::fprintf(stderr, "no HD pack in %s\n", hd_pack.c_str());
+        static ki::Model3d model;
+        static std::vector<std::unique_ptr<ki::Model3d>> more_models;  // --model3d A.k3d,B.k3d
+        std::string others;
+        if (size_t c = model3d.find(','); c != std::string::npos) others = model3d.substr(c + 1), model3d.resize(c);
+        if (!model3d.empty() && model.load(model3d)) hd.set_model(&model);
+        for (size_t i = 0; i < others.size();) {
+            size_t j = std::min(others.find(',', i), others.size());
+            auto m = std::make_unique<ki::Model3d>();
+            if (m->load(others.substr(i, j - i))) hd.add_model(m.get()), more_models.push_back(std::move(m));
+            i = j + 1;
+        }
+        if (const char* sc = std::getenv("KI_SCENERY")) {  // A.k3s[,B.k3s...], as ki_play --scenery
+            const std::string all = sc;
+            for (size_t i = 0, n = 0; i < all.size(); ++n) {
+                size_t j = std::min(all.find(',', i), all.size());
+                if (n) model.add_stage_file(all.substr(i, j - i));
+                else model.load_scenery(all.substr(i, j - i));
+                i = j + 1;
+            }
+        }
+        if (const char* fl = std::getenv("KI_MODEL3D_FLOOR")) model.floor3d = std::atoi(fl) != 0;
+        if (const char* lk = std::getenv("KI_MODEL3D_LOOK")) model.look = std::atoi(lk) ? 1 : 0;
         hd.screen_dump_dir = screen_dir;
         hd.attach();
     }

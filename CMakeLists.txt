@@ -21,6 +21,12 @@ if(MSVC)
 else()
   add_compile_options(-Wall -Wextra -Wno-unused-label)
 endif()
+if(MINGW)
+  # Windows (mingw-w64, see tools/windows/): the C++ runtime is linked in, so
+  # the executables need no DLL but SDL2.dll; the stack is as large as the
+  # main thread's on macOS and Linux (the Windows default is 1 MB).
+  add_link_options(-static -Wl,--stack,8388608)
+endif()
 
 # ADSP-2105 core for the DCS sound board, derived from MAME (BSD-3-Clause, see third_party/adsp2100).
 add_library(adsp2105 STATIC third_party/adsp2100/adsp2105.cpp)
@@ -98,14 +104,14 @@ if(KI_BUILD_FULL)
   # after their entry function returns: in the main loop after the per-frame
   # call at 0x880007e0, after the dispatcher call at 0x8800099c, and in the
   # main loop at 0x8802aa24 after its call to 0x88003e08.
-  set(KI_EXTRA_ENTRIES "880007e8;880009a4;8802af78" CACHE STRING "additional entry points for the whole program")
+  set(KI_EXTRA_ENTRIES "880007e8;880009a4;8802af78;88000694" CACHE STRING "additional entry points for the whole program")
   set(extra_args "")
   foreach(e IN LISTS KI_EXTRA_ENTRIES)
     list(APPEND extra_args --func ${e})
   endforeach()
   # Recompiled functions replaced by hand-written code in src/overrides/ (the
   # translation stays available as func_<addr>_original).
-  set(KI_OVERRIDES "880107a8;8800e188;88018c98;88030b9c;88023008;8802309c;8803108c" CACHE STRING "functions provided by src/overrides")
+  set(KI_OVERRIDES "880107a8;8800e188;88018c98;88030b9c;88023008;8802309c;8803108c;8801aa00;8801aaf0;8801abe0;8801ad14;8801ae48;8801af80;8801b9ac;8801baec;8801bc28;8801bd68;8801c740;8801c820;8801c900;8801ca10;8801cb1c;8801cc30;8800c598;880250f4;8800153c" CACHE STRING "functions provided by src/overrides")
   set(KI_OVERRIDE_SOURCES src/overrides/sprites.cpp src/overrides/fight.cpp)
   set(override_args "")
   foreach(o IN LISTS KI_OVERRIDES)
@@ -136,6 +142,9 @@ if(KI_BUILD_FULL)
   # The huge dispatch functions make -O2 very slow to compile; -O1 is enough for now.
   if(NOT MSVC)
     target_compile_options(ki_full_code PRIVATE -O1 -Wno-unused-parameter)
+  endif()
+  if(MINGW)
+    target_compile_options(ki_full_code PRIVATE -Wa,-mbig-obj)  # more sections than plain COFF allows
   endif()
   # The boot EPROM's own code (reset vector, hardware init, the decompressor
   # that unpacks the game into DRAM), so the program can start from the
@@ -210,8 +219,13 @@ if(KI_BUILD_FULL)
       target_compile_options(chdr-static PRIVATE -w)
       target_compile_options(miniz PRIVATE -w)
     endif()
-    add_library(ki_hd STATIC src/ki_hd.cpp src/ki_sprites.cpp)
+    add_library(ki_hd STATIC src/ki_hd.cpp src/ki_sprites.cpp src/ki_model3d.cpp src/ki_model3d_gl.cpp)
     target_link_libraries(ki_hd PUBLIC ki_runtime miniz)
+    if(APPLE)
+      target_link_libraries(ki_hd PUBLIC "-framework OpenGL")  # 3D models on the GPU (ki_model3d_gl.cpp)
+    elseif(WIN32)
+      target_link_libraries(ki_hd PUBLIC opengl32 gdi32 user32)  # the same through WGL (ki_gl_win32.h)
+    endif()
     target_include_directories(ki_hd PRIVATE "${libchdr_SOURCE_DIR}/deps/miniz-3.1.2")
     add_library(ki_files STATIC src/ki_files.cpp)
     target_link_libraries(ki_files PUBLIC chdr-static miniz)
@@ -239,12 +253,23 @@ if(KI_BUILD_FULL)
   # Windowed player: needs SDL2 (on macOS: brew install sdl2-compat or sdl2).
   find_package(SDL2 CONFIG QUIET)
   if(SDL2_FOUND)
-    add_executable(ki_play src/ki_play.cpp src/ki_pad.cpp src/ki_pad_ui.cpp)
-    target_link_libraries(ki_play PRIVATE ki_boot ki_full_code SDL2::SDL2)
+    add_executable(ki_play src/ki_play.cpp src/ki_pad.cpp src/ki_pad_ui.cpp src/ki_console.cpp)
+    if(WIN32)
+      # A window application (no console), started through SDL's WinMain; the
+      # manifest makes file names UTF-8, which is what SDL hands the program.
+      set_target_properties(ki_play PROPERTIES WIN32_EXECUTABLE ON)
+      enable_language(RC)
+      target_sources(ki_play PRIVATE tools/windows/ki_play.rc)
+      target_link_libraries(ki_play PRIVATE SDL2::SDL2main)  # before SDL2, which it calls
+    endif()
+    target_link_libraries(ki_play PRIVATE SDL2::SDL2)
     if(KI_WITH_CHD)
       target_link_libraries(ki_play PRIVATE ki_files ki_hd)
       target_compile_definitions(ki_play PRIVATE KI_HAVE_FILES KI_HAVE_HD)
     endif()
+    # Last, as in ki_run: with a single-pass linker the code library must come
+    # after everything that brings the runtime in (see ki_code_library).
+    target_link_libraries(ki_play PRIVATE ki_boot ki_full_code)
   else()
     message(STATUS "SDL2 not found: ki_play is not built")
   endif()

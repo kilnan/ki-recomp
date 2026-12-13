@@ -229,6 +229,7 @@ rebind any input; bindings are saved in `pad_map.txt` in the preferences folder)
 | key | action |
 |---|---|
 | G | controller setup: connected pads, live test, rebind every input (saved) |
+| key left of 1, or F1 | console over the top half of the picture (the game keeps running): `help` lists the commands, e.g. `pause`, `stage 12`, `opponent orchid`, `3d off`, `models`, `model NAME` (another 3D model for the same fighter, without restarting). Enter runs, Up/Down recall, Tab completes, Esc closes. `--console "cmd; cmd"` runs commands at start |
 | V | 16:9 / 4:3 (remembered; also `--aspect 16:9`): the sides continue the picture's edges, and on stages drawn from a wide panorama (6, 7, 8) show the real background, in HD |
 | P | pause (H still works, to compare) |
 | R | reset (restarts like switching the board off and on) |
@@ -246,6 +247,43 @@ rebind any input; bindings are saved in `pad_map.txt` in the preferences folder)
 pack is made (extraction, SeedVR2 upscaling, packing) and what is done so far:
 [docs/HD_PIPELINE.md](docs/HD_PIPELINE.md). Packs are derived from the game
 and are not distributed.
+
+### Lighting of the 3D fighters
+
+With `--model3d`, fighters are lit in one of two modes:
+
+- **dynamic** (default): the light comes from the stage on screen. Once per
+  frame, before the first fighter is drawn, the HD picture (the stage alone,
+  rows below the HUD) is reduced to 64x32 and smoothed over frames. From it
+  come an L1 spherical-harmonic ambient (the picture spread over the half
+  sphere behind the fighters, mirrored and dimmer for the half in front), a
+  small mip-mapped copy the fighters reflect, and the colours of the key, fill
+  and two rim lights (key on the side where the picture is brightest; exposure
+  follows the stage's brightness, within limits). On 3D stages with a `fire`
+  line in their `.k3s.txt` (and `tone` light > 0) the fire also lights the
+  fighters, projected through the stage camera, with a gentle flicker.
+- **classic**: the fixed studio lights of before (identical on every stage).
+
+**Effect lights** (dynamic mode): sprites drawn by the game that give light
+become short-lived coloured point lights (fast attack, about 30% left after 3
+frames) on the fighters, and a pool of light on the floor of 3D stages. A
+sprite counts as an effect if its header is in the shared effects area
+(`0x88090000-0x880a1000`; the HUD starts at `0x880a1000`), or if it belongs to
+a fighter's data (`0x880b1400-0x885b1000`, below the stage file) whose model
+was drawn in the same frame (its projectiles: Fulgore's plasma, Glacius' ice,
+Cinder's fire; a fighter sprite shown *instead* of its model, e.g. a pose the
+model lacks or a flash, is ignored). How much light, and its colour, is measured
+on the pixels the blitter call itself drew, in its palette: only bright pixels
+with a pale core count (blood and dust give none). Lights from effects drawn
+after the fighters take effect on the next frame.
+
+Switches: `KI_LIGHT=classic|dynamic`, `KI_LIGHT_FX=0` (no effect lights), or
+the console: `light classic`, `light dynamic`, `light fx off|on`. Per stage, in
+`.k3s.txt`: `fire_colour R G B STRENGTH` and `light_mix SCENE AMBIENT` (how much
+of the picture's colour the fighters take, ambient strength). For trying looks:
+`KI_LIGHT_TUNE=take,ambient,key,fx,reflection,saturation,boxes,front`
+(defaults `0.4,1,1.5,4,1.1,0.6,1.6,0.9`), `KI_LIGHT_TRACE=1` logs the scene
+light and every effect light.
 
 ### Choosing opponents and stages
 

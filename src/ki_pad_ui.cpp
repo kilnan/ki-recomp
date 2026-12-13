@@ -65,6 +65,13 @@ const Glyph kFont[] = {
     {'?', {".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."}},
     {'!', {"..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."}},
     {'\'', {"..#..", "..#..", ".#...", ".....", ".....", ".....", "....."}},
+    {'_', {".....", ".....", ".....", ".....", ".....", ".....", "#####"}},
+    {'[', {".###.", ".#...", ".#...", ".#...", ".#...", ".#...", ".###."}},
+    {']', {".###.", "...#.", "...#.", "...#.", "...#.", "...#.", ".###."}},
+    {'"', {".#.#.", ".#.#.", ".....", ".....", ".....", ".....", "....."}},
+    {'%', {"##..#", "##.#.", "...#.", "..#..", ".#...", ".#.##", "#..##"}},
+    {';', {".....", "..#..", "..#..", ".....", "..#..", "..#..", ".#..."}},
+    {'|', {"..#..", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."}},
 };
 
 // Draws text with its top-left at (x, y) in a 320x240 layout scaled by s.
@@ -91,6 +98,28 @@ void box(SDL_Renderer* r, int x, int y, int w, int h, float s, SDL_Color col) {
     SDL_FRect rect{x * s, y * s, w * s, h * s};
     SDL_RenderFillRectF(r, &rect);
 }
+
+}  // namespace
+
+void draw_text(SDL_Renderer* r, float x, float y, const std::string& str, float s, SDL_Color col) {
+    SDL_SetRenderDrawColor(r, col.r, col.g, col.b, col.a);
+    for (char raw : str) {
+        char ch = static_cast<char>(std::toupper(static_cast<unsigned char>(raw)));
+        for (const Glyph& g : kFont) {
+            if (g.ch != ch) continue;
+            for (int gy = 0; gy < 7; ++gy)
+                for (int gx = 0; gx < 5; ++gx)
+                    if (g.rows[gy][gx] == '#') {
+                        SDL_FRect px{x + gx * s, y + gy * s, s, s};
+                        SDL_RenderFillRectF(r, &px);
+                    }
+            break;
+        }
+        x += 6 * s;
+    }
+}
+
+namespace {
 
 const SDL_Color kWhite{235, 235, 235, 255}, kGrey{140, 140, 150, 255}, kYellow{250, 210, 60, 255},
     kGreen{90, 230, 110, 255}, kRed{240, 90, 80, 255}, kPanel{10, 10, 20, 245}, kBar{60, 50, 120, 255};

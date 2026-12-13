@@ -12,12 +12,20 @@ Fn sprite_after = nullptr;
 Fn fight_setup = nullptr;
 Fn panorama = nullptr;
 Fn panorama_after = nullptr;
+SpanFn span = nullptr;
+SpanFn span_after = nullptr;
 Fn prerendered = nullptr;
 Fn prerendered_after = nullptr;
 Fn prerendered_setup = nullptr;
 Fn prerendered_setup_after = nullptr;
 Fn screen_save_after = nullptr;
 Fn screen_restore_after = nullptr;
+Fn picture = nullptr;
+Fn picture_after = nullptr;
+Fn tint = nullptr;
+Fn tint_after = nullptr;
+Fn portrait = nullptr;
+Fn portrait_after = nullptr;
 }
 
 void raise_fault(Context&, Fault fault, uint32_t pc, uint32_t addr) {

@@ -12,3 +12,6 @@ __pycache__/
 /poc/out/
 deps-macos/
 dist/
+# Local debug output
+/*.ppm
+/*.log

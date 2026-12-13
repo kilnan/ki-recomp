@@ -43,5 +43,24 @@ extern Fn prerendered_setup;
 extern Fn prerendered_setup_after;
 extern Fn screen_save_after;
 extern Fn screen_restore_after;
+// Full-screen RLE picture 0x8800c598 (select-screen background...; v0 framebuffer, plus 0x28000 when the
+// byte at 0x88086200 is set): redrawn whole every frame. Entry and after.
+extern Fn picture;
+extern Fn picture_after;
+// Select-screen portrait 0x880250f4 (a0 portrait: 44x46 pixels at the pointer in 0x885a0000[a0], + 8;
+// a1 0: averaged with the framebuffer, else opaque; a2, a3: x, y; target framebuffer at 0x88040dc8).
+// Whole-screen darkening 0x8800153c (a3: amount, >> 2; the channel mask at 0x8808852a): every pixel's
+// channels minus the amount, saturating at 0 (the red tint after a KO). Entry and after.
+extern Fn tint;
+extern Fn tint_after;
+extern Fn portrait;
+extern Fn portrait_after;
+
+// Polygon span routines (0x8801a4d8 ... 0x8801cc30 and two more): fill screen rows a1..a3 between
+// edges a0/a2 (16.16, stepping t0/t1 per row) into the framebuffer row v1 (pitch 640), each with
+// its own filling (flat, 1D or 2D texture from gp). Called with the routine's address, at entry and after.
+using SpanFn = void (*)(Context&, unsigned);
+extern SpanFn span;
+extern SpanFn span_after;
 
 }  // namespace ki::hooks
